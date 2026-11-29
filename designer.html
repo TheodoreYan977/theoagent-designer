@@ -18,8 +18,10 @@
   .tabs{display:flex;gap:4px;background:var(--panel);padding:4px;border-radius:8px;flex-wrap:wrap;align-items:center;}
   .tab{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:6px;cursor:pointer;font-size:13px;color:var(--muted);user-select:none;}
   .tab.active{background:#3a3a3a;color:var(--ink);}
-  .tab .del{opacity:.5;font-size:14px;padding:0 2px;line-height:1;}
+  .tab .del,.tab .dup{opacity:0;font-size:14px;padding:0 2px;line-height:1;pointer-events:none;}
+  .tab.active .del,.tab.active .dup{opacity:.5;pointer-events:auto;}
   .tab .del:hover{opacity:1;color:#ff9b9b;}
+  .tab .dup:hover{opacity:1;color:var(--moss);}
   .tab.add{color:var(--moss);font-weight:600;border:1px dashed var(--line);}
   .spacer{flex:1;}
   button.tool{border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:7px 14px;border-radius:8px;cursor:pointer;font-size:13px;}
@@ -325,6 +327,7 @@ function snapshot(key = '', force = false) {
 }
 function applyState(snap) {
   template = clone(snap);
+  if (!template.pages.some((p) => p.id === activeId)) activeId = template.pages[0].id;
   lastSnapKey = ''; lastSnapTime = 0;
   buildTabs();
   render();
@@ -1191,7 +1194,7 @@ function del() {
 
 function buildTabs() {
   const tabs = template.pages.map((a) =>
-    `<span class="tab ${a.id === activeId ? 'active' : ''}" onclick="switchBoard('${a.id}')" ondblclick="renamePage('${a.id}')" title="双击重命名">${escHtml(a.name)}<span class="del" onclick="event.stopPropagation();delPage('${a.id}')" title="删除页面">×</span></span>`
+    `<span class="tab ${a.id === activeId ? 'active' : ''}" onclick="switchBoard('${a.id}')" ondblclick="renamePage('${a.id}')" title="双击重命名">${escHtml(a.name)}<span class="dup" onclick="event.stopPropagation();dupPage('${a.id}')" ondblclick="event.stopPropagation()" title="复制页面">⧉</span><span class="del" onclick="event.stopPropagation();delPage('${a.id}')" ondblclick="event.stopPropagation()" title="删除页面">×</span></span>`
   ).join('');
   $('tabs').innerHTML = tabs + `<span class="tab add" onclick="openNewPage()" title="新建页面">＋</span>`;
 }
@@ -1245,6 +1248,92 @@ function delPage(id) {
   snapshot('page:del:' + id, true);
   buildTabs(); render(); populatePanel(null);
   toast('已删除页面');
+}
+
+/* ---- 复制页面（独立内容副本：非全局占位符派生新 key，全局 key 保持共享） ---- */
+function pageUsedKeys(page) {
+  const set = new Set();
+  for (const k of (page.placeholders || [])) set.add(k);
+  for (const k of (page.order || [])) set.add(k);
+  for (const k of elementPlaceholderKeys(page)) set.add(k);
+  return set;
+}
+function allPlaceholderKeys() {
+  const all = new Set();
+  for (const pg of template.pages) for (const k of pageUsedKeys(pg)) all.add(k);
+  for (const k of (template.globalKeys || [])) all.add(k);
+  for (const reg of Object.keys(template.placeholders || {})) all.add(String(reg).replace(/[{}]/g, ''));
+  for (const k of Object.keys(template.phTypes || {})) all.add(k);
+  for (const k of Object.keys(sample || {})) all.add(k);
+  return all;
+}
+function uniquePageName(base) {
+  const names = new Set(template.pages.map((p) => p.name));
+  if (!names.has(base)) return base;
+  let n = 2;
+  while (names.has(base + ' ' + n)) n++;
+  return base + ' ' + n;
+}
+function uniquePageId() {
+  let id;
+  do { id = 'page-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); }
+  while (template.pages.some((p) => p.id === id));
+  return id;
+}
+function uniqueElId() {
+  return 'el-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+}
+function copyKeyName(key, taken) {
+  const base = String(key).replace(/_copy_\d+$/, '');
+  let n = 2;
+  let cand = base + '_copy_' + n;
+  while (taken.has(cand)) { n++; cand = base + '_copy_' + n; }
+  return cand;
+}
+function replacePhTokens(str, map) {
+  if (!str) return str;
+  return String(str).replace(/\{(\w+)\}/g, (m, k) => (map[k] ? '{' + map[k] + '}' : m));
+}
+function dupPage(id) {
+  const src = template.pages.find((p) => p.id === id);
+  if (!src) return;
+  const inferred = inferPhTypes();
+  const taken = allPlaceholderKeys();
+  const map = {};
+  for (const k of pageUsedKeys(src)) {
+    if (isGlobalKey(k) || map[k]) continue;
+    const nk = copyKeyName(k, taken);
+    map[k] = nk;
+    taken.add(nk);
+  }
+  const page = clone(src);
+  page.id = uniquePageId();
+  page.name = uniquePageName(src.name + ' 副本');
+  page.elements = (src.elements || []).map((el) => {
+    const c = clone(el);
+    c.id = uniqueElId();
+    if (c.content) c.content = replacePhTokens(c.content, map);
+    if (c.src) c.src = replacePhTokens(c.src, map);
+    return c;
+  });
+  page.placeholders = (src.placeholders || []).map((k) => map[k] || k);
+  page.order = (src.order || []).map((k) => map[k] || k);
+  template.placeholders = template.placeholders || {};
+  template.phTypes = template.phTypes || {};
+  for (const oldKey of Object.keys(map)) {
+    const nk = map[oldKey];
+    const reg = '{' + oldKey + '}', nreg = '{' + nk + '}';
+    if (template.placeholders[reg] !== undefined) template.placeholders[nreg] = template.placeholders[reg];
+    const t = template.phTypes[oldKey] || inferred[oldKey];
+    if (t) template.phTypes[nk] = t;
+    if (sample && sample[oldKey] !== undefined && sample[nk] === undefined) sample[nk] = sample[oldKey];
+  }
+  template.pages.splice(template.pages.findIndex((p) => p.id === id) + 1, 0, page);
+  activeId = page.id;
+  clearSel();
+  snapshot('page:dup:' + src.id, true);
+  buildTabs(); render(); populatePanel(null); renderContentPanel();
+  toast('已复制页面：' + page.name);
 }
 
 function switchBoard(id) {
