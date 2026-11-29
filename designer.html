@@ -638,13 +638,22 @@ function onPointerDown(e, el) {
       const others = ab.elements.filter((e) => !starts.some((st) => st.el === e));
       const xs = [ab.width / 2].concat(others.flatMap((e) => [e.x, e.x + e.w / 2, e.x + e.w]));
       const ys = [ab.height / 2].concat(others.flatMap((e) => [e.y, e.y + e.h / 2, e.y + e.h]));
-      const px0 = prim.x + dx, py0 = prim.y + dy;
-      const sx = snapDelta([px0, px0 + prim.el.w / 2, px0 + prim.el.w], xs, 5);
-      const sy = snapDelta([py0, py0 + prim.el.h / 2, py0 + prim.el.h], ys, 5);
-      if (sx) { dx += sx.d; gx = sx.t; }
-      if (sy) { dy += sy.d; gy = sy.t; }
+      if (!prim.el.lockX) {
+        const px0 = prim.x + dx;
+        const sx = snapDelta([px0, px0 + prim.el.w / 2, px0 + prim.el.w], xs, 5);
+        if (sx) { dx += sx.d; gx = sx.t; }
+      }
+      if (!prim.el.lockY) {
+        const py0 = prim.y + dy;
+        const sy = snapDelta([py0, py0 + prim.el.h / 2, py0 + prim.el.h], ys, 5);
+        if (sy) { dy += sy.d; gy = sy.t; }
+      }
     }
-    starts.forEach((st) => { st.el.x = st.x + dx; st.el.y = st.y + dy; updateElementStyle(st.el); });
+    starts.forEach((st) => {
+      st.el.x = st.x + (st.el.lockX ? 0 : dx);
+      st.el.y = st.y + (st.el.lockY ? 0 : dy);
+      updateElementStyle(st.el);
+    });
     positionOverlay();
     showGuides(gx, gy);
     const el0 = selectedEl();
@@ -838,8 +847,8 @@ function populatePanel(el) {
     ${(isImage || isRect) ? `<div class="row"><label>圆角</label><input type="number" id="p-radius" value="${el.radius || 0}" oninput="commitField('radius', +this.value)"></div>` : ''}
     ${isRect ? `<div class="row"><label>边框（如 1px solid #E6DED2）</label><input type="text" id="p-border" value="${escHtml(el.border || 'none')}" oninput="commitField('border', this.value)"></div>` : ''}
     <div class="grid">
-      <div class="row"><label>X</label><input type="number" id="p-x" value="${el.x}" oninput="commitField('x', +this.value)"></div>
-      <div class="row"><label>Y</label><input type="number" id="p-y" value="${el.y}" oninput="commitField('y', +this.value)"></div>
+      <div class="row"><label style="display:flex;align-items:center;gap:5px">X${axisLockBtn(el, 'x')}</label><input type="number" id="p-x" value="${el.x}" oninput="commitField('x', +this.value)"></div>
+      <div class="row"><label style="display:flex;align-items:center;gap:5px">Y${axisLockBtn(el, 'y')}</label><input type="number" id="p-y" value="${el.y}" oninput="commitField('y', +this.value)"></div>
     </div>
     <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:10px">
       <div style="flex:1;min-width:0"><label>宽</label><input type="number" id="p-w" value="${el.w}" oninput="commitSize('w', +this.value)"></div>
@@ -871,6 +880,22 @@ function populatePanel(el) {
       <button onclick="reorder(1)">下移</button>
       <button class="danger" onclick="del()">删除</button>
     </div>`;
+}
+
+function axisLockBtn(el, axis) {
+  const on = axis === 'x' ? !!el.lockX : !!el.lockY;
+  const tip = axis === 'x'
+    ? (on ? '已锁定 X：拖动只能上下移动（点击解锁）' : '锁定 X：拖动只能上下移动')
+    : (on ? '已锁定 Y：拖动只能左右移动（点击解锁）' : '锁定 Y：拖动只能左右移动');
+  return `<button type="button" id="p-lock-${axis}" data-locked="${on ? '1' : '0'}" onclick="toggleAxisLock('${axis}')" title="${tip}" style="width:20px;height:20px;flex:0 0 20px;padding:0;border:1px solid ${on ? 'var(--moss)' : 'var(--line)'};border-radius:4px;background:${on ? 'var(--moss)' : '#1c1c1c'};color:${on ? '#12231a' : 'var(--muted)'};cursor:pointer;font-size:11px;line-height:1;display:inline-flex;align-items:center;justify-content:center">${on ? '🔒' : '🔓'}</button>`;
+}
+
+function toggleAxisLock(axis) {
+  const el = selectedEl();
+  if (!el) return;
+  if (axis === 'x') el.lockX = !el.lockX; else el.lockY = !el.lockY;
+  snapshot('lock:' + axis + ':' + el.id, true);
+  populatePanel(el);
 }
 
 function escHtml(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
