@@ -175,6 +175,10 @@ Mac 上没有 `start.bat`，但我们提供了 **`start.command`**，同样可�
 | 拖空白 / 双击画布 | 平移 / 复位视图 |
 | 顶栏 `⌖` | 回到画布中心 |
 
+> 快捷键可以自定义：点顶栏 **⚙ 设置**，再点对应项右侧的按键后按下新组合键即可（Esc 取消）。
+> 设置会同时保存在本机浏览器与项目根目录 `settings.json`（该文件不纳入 Git），换电脑时随文件夹带走即可继续用；
+> 也可以用设置面板里的「导出设置 / 导入设置」做备份。
+
 ---
 
 ## 常见问题（Windows）
@@ -226,6 +230,7 @@ theoagent-designer/
 ├─ render.mjs         用 Chrome/Edge 把模板渲成 PNG
 ├─ template.json      当前模板（排版）
 ├─ sample.json        内容值（占位符 → 文字/图片）
+├─ settings.json      自定义快捷键（点顶栏 ⚙ 设置后自动生成，不纳入 Git）
 ├─ templates/         模板库（保存的模板）
 ├─ uploads/           上传的图片
 ├─ output/            导出的 PNG

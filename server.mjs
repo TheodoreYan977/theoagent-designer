@@ -10,6 +10,7 @@ import { renderArtboards } from './render.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const TPL = path.join(ROOT, 'template.json');
 const SAMPLE = path.join(ROOT, 'sample.json');
+const SETTINGS = path.join(ROOT, 'settings.json');
 const OUTPUT = path.join(ROOT, 'output');
 const TPLDIR = path.join(ROOT, 'templates');
 const PORT = Number(process.argv[2] || 8090);
@@ -48,6 +49,21 @@ export function startServer(port = PORT) {
       if (url.pathname === '/api/sample') {
         if (req.method === 'POST') { fs.writeFileSync(SAMPLE, JSON.stringify(JSON.parse(await readBody(req)), null, 2) + '\n', 'utf8'); return json(res, 200, { ok: true }); }
         return json(res, 200, readJson(SAMPLE));
+      }
+      if (url.pathname === '/api/settings') {
+        if (req.method === 'PUT' || req.method === 'POST') {
+          let body;
+          try { body = JSON.parse(await readBody(req)); } catch (e) { return json(res, 400, { ok: false, error: 'bad json' }); }
+          if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: 'bad body' });
+          const tmp = SETTINGS + '.tmp';
+          fs.writeFileSync(tmp, JSON.stringify(body, null, 2) + '\n', 'utf8');
+          fs.renameSync(tmp, SETTINGS);
+          return json(res, 200, { ok: true });
+        }
+        if (fs.existsSync(SETTINGS)) {
+          try { return json(res, 200, JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))); } catch (e) { return json(res, 200, {}); }
+        }
+        return json(res, 200, {});
       }
       if (url.pathname === '/api/fonts') return json(res, 200, FONTS);
       if (url.pathname.startsWith('/fonts/')) {
