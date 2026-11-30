@@ -54,16 +54,16 @@
 
 ### 交互
 - 右侧栏（#layers 顶部）加「视图」区：标尺开关（checkbox/switch）；状态存 localStorage（dsh-ruler），刷新保留。
-- 打开后：画布上边、左边出现刻度尺（20px 宽），原点 = 页面左上角；主刻度每 100px 带数字，次刻度 10px；随缩放/平移/窗口尺寸重算。
+- 打开后：页面上沿、左沿出现刻度尺（20px 宽，贴着页面：宽度/高度 = 页面渲染尺寸），原点 = 页面左上角；主刻度每 100px 带数字，次刻度 10px；随缩放/平移/换页/窗口尺寸重算。
 - 缩放（Ctrl+滚轮）与平移（拖空白）时刻度与页面坐标一致。
 - 参考线：从标尺按住拖到画布生成参考线；拖动可移动；拖回标尺或双击删除；侧栏「清除参考线」；存 localStorage，不写 template.json。
 - 标尺关闭时参考线隐藏；导出 PNG 不含标尺/参考线。
 
 ### 实现点
-- #canvas（L31）加 position:relative；新增 #ruler-h / #ruler-v 两个 canvas（devicePixelRatio 适配），drawRulers() 在 render()、resize、pan/zoom 后调用。
+- #canvas 加 position:relative；新增 #ruler-h / #ruler-v 两个 canvas（devicePixelRatio 适配，绝对定位贴在页面上沿/左沿：横尺 y=stageTop-20、宽=stageW；竖尺 x=stageLeft-20、高=stageH），drawRulers() 在 render()、applyPan()、init 后调用。
 - 坐标系：stage rect 与 canvas rect 差 + scale()（L359）；板内坐标 = (client - stageLeft) / s。
 - 侧栏开关用独立 div（避免 render 重建丢状态），事件绑定 + localStorage。
-- 参考线用 #canvas 内绝对定位 div 层（z-index 低），initGuides() 集中处理拖出/移动/删除。
+- 参考线用 #stage 内 #guides 绝对定位 div 层（随页面缩放/平移），initGuides() 集中处理拖出/移动/删除。
 
 ### 验收
 1. 开关切换显示/隐藏；刷新后状态保持。
