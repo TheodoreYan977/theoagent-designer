@@ -503,12 +503,21 @@ function selectGroup(gid) {
 }
 function toggleGroupCollapse(gid) { const g = groupById(activeBoard(), gid); if (!g) return; g.collapsed = !g.collapsed; renderLayers(); }
 function renameGroup(gid) { const g = groupById(activeBoard(), gid); if (!g) return; const v = prompt('组名称', g.name || '组'); if (v === null) return; g.name = v.trim() || '组'; snapshot('group:rename:' + gid, true); renderLayers(); }
+/* 多选时点某行的锁/眼睛：统一作用于全部选中元素，判断基准包含被点击行（全未锁→全锁，否则→全解锁） */
+function shapeTargets(ms) {
+  if (selectedIds.length > 1) {
+    const sel = selectedEls();
+    if (ms.some((m) => sel.includes(m))) return sel;
+  }
+  return ms;
+}
 function toggleGroupVisible(gid) {
   const ab = activeBoard();
   const ms = ab.elements.filter((e) => e.group === gid);
   if (!ms.length) return;
-  const hide = ms.some((e) => e.visible !== false);
-  ms.forEach((e) => { e.visible = !hide; });
+  const set = shapeTargets(ms);
+  const hide = set.every((e) => e.visible !== false);
+  set.forEach((e) => { e.visible = !hide; });
   snapshot('group:visible:' + gid, true);
   render();
   populatePanel(selectedEl());
@@ -517,11 +526,14 @@ function toggleGroupLock(gid) {
   const ab = activeBoard();
   const ms = ab.elements.filter((e) => e.group === gid);
   if (!ms.length) return;
-  const lock = ms.some((e) => !e.locked);
-  ms.forEach((e) => { e.locked = lock; });
+  const set = shapeTargets(ms);
+  const lock = set.every((e) => !e.locked);
+  set.forEach((e) => { e.locked = lock; });
   if (lock) {
-    selectedIds = selectedIds.filter((id) => !ms.some((e) => e.id === id));
-    if (ms.some((e) => e.id === selectedId)) selectedId = selectedIds[selectedIds.length - 1] || null;
+    const ids = new Set(set.map((e) => e.id));
+    selectedIds = selectedIds.filter((id) => !ids.has(id));
+    if (ids.has(selectedId)) selectedId = selectedIds[selectedIds.length - 1] || null;
+    bgSelected = false;
   }
   snapshot('group:lock:' + gid, true);
   render();
@@ -625,8 +637,34 @@ function layerRowClick(e, idx) {
   if (row.type === 'group') selectGroup(row.gid); else select(row.id);
 }
 function renameLayer(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; const v = prompt('图层名称', elName(el)); if (v === null) return; el.name = v.trim() || elName(el); snapshot('layer:rename:' + id, true); render(); }
-function toggleVisible(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; el.visible = el.visible === false ? true : false; snapshot('layer:visible:' + id, true); render(); }
-function toggleLock(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; el.locked = !el.locked; if (el.locked) { const i = selectedIds.indexOf(id); if (i >= 0) selectedIds.splice(i, 1); if (selectedId === id) selectedId = selectedIds[selectedIds.length - 1] || null; } snapshot('layer:lock:' + id, true); render(); populatePanel(selectedEl()); }
+function toggleVisible(id) {
+  const ab = activeBoard();
+  const el = ab.elements.find((e) => e.id === id);
+  if (!el) return;
+  const set = shapeTargets([el]);
+  const hide = set.every((e) => e.visible !== false);
+  set.forEach((e) => { e.visible = !hide; });
+  snapshot('layer:visible:' + id, true);
+  render();
+  populatePanel(selectedEl());
+}
+function toggleLock(id) {
+  const ab = activeBoard();
+  const el = ab.elements.find((e) => e.id === id);
+  if (!el) return;
+  const set = shapeTargets([el]);
+  const lock = set.every((e) => !e.locked);
+  set.forEach((e) => { e.locked = lock; });
+  if (lock) {
+    const ids = new Set(set.map((e) => e.id));
+    selectedIds = selectedIds.filter((sid) => !ids.has(sid));
+    if (ids.has(selectedId)) selectedId = selectedIds[selectedIds.length - 1] || null;
+    bgSelected = false;
+  }
+  snapshot('layer:lock:' + id, true);
+  render();
+  populatePanel(selectedEl());
+}
 let dragLayerId = null;
 function layerDragStart(e, id) { dragLayerId = id; try { e.dataTransfer.effectAllowed = 'move'; } catch (x) {} }
 function layerDrop(e, targetId) {
