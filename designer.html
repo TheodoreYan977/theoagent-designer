@@ -112,6 +112,10 @@
   .layer .op{flex:0 0 auto;opacity:.6;cursor:pointer;font-size:12px;padding:0 2px;}
   .layer .op:hover{opacity:1;}
   .layer.hidden{opacity:.45;}
+  .layer .caret{flex:0 0 12px;width:12px;text-align:center;color:var(--muted);font-size:9px;}
+  .layer.group{font-weight:600;}
+  .layer.child{padding-left:20px;}
+  .layer .cnt{color:var(--muted);font-size:11px;font-weight:400;}
   #props{flex:1;overflow-y:auto;padding:14px;}
   #panel .empty{color:var(--muted);padding:20px 0;text-align:center;}
   #panel .row{margin-bottom:10px;}
@@ -134,6 +138,13 @@
   #panel .mini2{border:1px solid var(--line);background:#1c1c1c;color:var(--ink);border-radius:6px;padding:4px 10px;font-size:12px;cursor:pointer;}
   #panel .mini2:hover{border-color:var(--moss);}
   #panel .sw{width:20px;height:20px;border-radius:4px;border:1px solid var(--line);cursor:pointer;display:inline-block;}
+  #ctx-menu{position:fixed;z-index:300;min-width:168px;background:#232323;border:1px solid var(--line);border-radius:8px;padding:4px;box-shadow:0 12px 32px #00000088;font-size:13px;}
+  #ctx-menu .ctx-item{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 10px;border-radius:6px;cursor:pointer;color:var(--ink);white-space:nowrap;}
+  #ctx-menu .ctx-item:hover{background:#333;}
+  #ctx-menu .ctx-item.off{opacity:.35;pointer-events:none;}
+  #ctx-menu .ctx-item.danger{color:#ff9b9b;}
+  #ctx-menu .ctx-item .k{color:var(--muted);font-size:11px;}
+  #ctx-menu .ctx-sep{height:1px;background:var(--line);margin:4px 8px;}
   #status{position:fixed;right:16px;bottom:48px;background:var(--moss);color:#12231a;padding:8px 14px;border-radius:8px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;}
   #socialbar{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding:6px 16px;border-top:1px solid var(--line);background:var(--panel);flex:0 0 auto;}
   #socialbar a{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);text-decoration:none;}
@@ -305,7 +316,7 @@
 
 <script>
 const FACE = { 'Smiley Sans': 'Smiley', 'Noto Serif': 'NotoSerif', 'Noto Sans': 'NotoSans', 'Noto Sans SC': 'NotoSC' };
-let template = null, sample = null, activeId = 'cover', selectedId = null, selectedIds = [], bgSelected = false;
+let template = null, sample = null, activeId = 'cover', selectedId = null, selectedIds = [], bgSelected = false, layerAnchor = -1, layerRows = [];
 let currentTemplateName = null;   // null = 默认 template.json；否则为模板库里的模板名
 let history = [], index = -1, lastSnapKey = '', lastSnapTime = 0;
 let viewZoom = 1, panX = 0, panY = 0;
@@ -457,23 +468,161 @@ function render() {
 }
 
 function elName(el) { return el.name || (el.type === 'text' ? '文字' : el.type === 'image' ? '图片' : '色块'); }
-function renderLayers() {
-  const box = $('layers-list'); if (!box) return;
+
+/* ---- 图层分组 ---- */
+function groupById(ab, gid) { return (ab.groups || []).find((g) => g.id === gid) || null; }
+function newGroupId() { return 'g-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); }
+function uniqueGroupName(ab) { const names = new Set((ab.groups || []).map((g) => g.name)); let n = 1; while (names.has('组 ' + n)) n++; return '组 ' + n; }
+function uniqueCopyGroupName(ab, base) { const names = new Set((ab.groups || []).map((g) => g.name)); if (!names.has(base)) return base; let n = 2; while (names.has(base + ' ' + n)) n++; return base + ' ' + n; }
+function normalizeGroups(page) {
+  page.groups = Array.isArray(page.groups) ? page.groups : [];
+  page.elements = page.elements || [];
+  const used = [...new Set(page.elements.map((e) => e.group).filter(Boolean))];
+  for (const gid of used) if (!page.groups.some((g) => g.id === gid)) page.groups.push({ id: gid, name: '组 ' + (page.groups.length + 1), collapsed: false });
+  page.groups = page.groups.filter((g) => used.includes(g.id));
+  const order = [], done = new Set();
+  for (const el of page.elements) {
+    if (el.group) {
+      if (done.has(el.id)) continue;
+      for (const m of page.elements) if (m.group === el.group) { done.add(m.id); order.push(m); }
+    } else order.push(el);
+  }
+  page.elements = order;
+}
+function selectGroup(gid) {
   const ab = activeBoard();
-  const rows = ab.elements.slice().reverse().map((el) =>
-    `<div class="layer ${el.id === selectedId ? 'sel' : ''} ${el.visible === false ? 'hidden' : ''}" onclick="select('${el.id}')" ondblclick="renameLayer('${el.id}')" draggable="true" ondragstart="layerDragStart(event,'${el.id}')" ondrop="layerDrop(event,'${el.id}')" ondragover="event.preventDefault()" title="双击重命名">
+  const members = ab.elements.filter((e) => e.group === gid);
+  if (!members.length) return;
+  bgSelected = false;
+  selectedIds = members.map((e) => e.id);
+  selectedId = selectedIds[selectedIds.length - 1];
+  applySelectionHighlight();
+  populatePanel(selectedEl());
+  renderLayers();
+  renderSelection();
+}
+function toggleGroupCollapse(gid) { const g = groupById(activeBoard(), gid); if (!g) return; g.collapsed = !g.collapsed; renderLayers(); }
+function renameGroup(gid) { const g = groupById(activeBoard(), gid); if (!g) return; const v = prompt('组名称', g.name || '组'); if (v === null) return; g.name = v.trim() || '组'; snapshot('group:rename:' + gid, true); renderLayers(); }
+function toggleGroupVisible(gid) {
+  const ab = activeBoard();
+  const ms = ab.elements.filter((e) => e.group === gid);
+  if (!ms.length) return;
+  const hide = ms.some((e) => e.visible !== false);
+  ms.forEach((e) => { e.visible = !hide; });
+  snapshot('group:visible:' + gid, true);
+  render();
+  populatePanel(selectedEl());
+}
+function toggleGroupLock(gid) {
+  const ab = activeBoard();
+  const ms = ab.elements.filter((e) => e.group === gid);
+  if (!ms.length) return;
+  const lock = ms.some((e) => !e.locked);
+  ms.forEach((e) => { e.locked = lock; });
+  if (lock) {
+    selectedIds = selectedIds.filter((id) => !ms.some((e) => e.id === id));
+    if (ms.some((e) => e.id === selectedId)) selectedId = selectedIds[selectedIds.length - 1] || null;
+  }
+  snapshot('group:lock:' + gid, true);
+  render();
+  populatePanel(selectedEl());
+}
+
+function layerElRow(el, idx) {
+  const child = !!el.group;
+  const sel = selectedIds.includes(el.id);
+  return `<div class="layer ${child ? 'child' : ''} ${sel ? 'sel' : ''} ${el.visible === false ? 'hidden' : ''}" data-id="${el.id}" onclick="layerRowClick(event, ${idx})" ondblclick="renameLayer('${el.id}')" draggable="true" ondragstart="layerDragStart(event,'${el.id}')" ondrop="layerDrop(event,'${el.id}')" ondragover="event.preventDefault()" title="双击重命名">
       <span class="ico">${el.type === 'text' ? 'T' : el.type === 'image' ? '▣' : '■'}</span>
       <span class="nm">${escHtml(elName(el))}</span>
       <span class="op" title="显示/隐藏" onclick="event.stopPropagation();toggleVisible('${el.id}')">${el.visible === false ? '🚫' : '👁'}</span>
       <span class="op" title="锁定/解锁" onclick="event.stopPropagation();toggleLock('${el.id}')">${el.locked ? '🔒' : '🔓'}</span>
-    </div>`
-  ).join('');
+    </div>`;
+}
+function renderLayers() {
+  const box = $('layers-list'); if (!box) return;
+  const ab = activeBoard();
+  const rows = [];
+  layerRows = [];
+  const seen = new Set();
+  for (let i = ab.elements.length - 1; i >= 0; i--) {
+    const el = ab.elements[i];
+    if (!el.group) {
+      const idx = layerRows.length;
+      layerRows.push({ type: 'el', id: el.id });
+      rows.push(layerElRow(el, idx));
+      continue;
+    }
+    if (seen.has(el.group)) continue;
+    seen.add(el.group);
+    const g = groupById(ab, el.group);
+    if (!g) {
+      const idx = layerRows.length;
+      layerRows.push({ type: 'el', id: el.id });
+      rows.push(layerElRow(el, idx));
+      continue;
+    }
+    const members = ab.elements.filter((e) => e.group === g.id).reverse();
+    const hasSel = members.some((m) => selectedIds.includes(m.id));
+    const gidx = layerRows.length;
+    layerRows.push({ type: 'group', gid: g.id });
+    rows.push(`<div class="layer group ${hasSel ? 'sel' : ''}" data-gid="${g.id}" onclick="layerRowClick(event, ${gidx})" ondblclick="renameGroup('${g.id}')" draggable="true" ondragstart="layerDragStart(event,'g:${g.id}')" ondrop="layerDrop(event,'g:${g.id}')" ondragover="event.preventDefault()" title="双击重命名，拖动移动整组">
+      <span class="caret" onclick="event.stopPropagation();toggleGroupCollapse('${g.id}')">${g.collapsed ? '▸' : '▾'}</span>
+      <span class="ico">▤</span>
+      <span class="nm">${escHtml(g.name || '组')}</span>
+      <span class="cnt">${members.length}</span>
+      <span class="op" title="显示/隐藏整组" onclick="event.stopPropagation();toggleGroupVisible('${g.id}')">${members.every((m) => m.visible === false) ? '🚫' : '👁'}</span>
+      <span class="op" title="锁定/解锁整组" onclick="event.stopPropagation();toggleGroupLock('${g.id}')">${members.every((m) => m.locked) ? '🔒' : '🔓'}</span>
+    </div>`);
+    if (!g.collapsed) members.forEach((m) => { const idx = layerRows.length; layerRows.push({ type: 'el', id: m.id }); rows.push(layerElRow(m, idx)); });
+  }
   const bgRow = `<div class="layer bg ${bgSelected ? 'sel' : ''}" onclick="selectBg()" title="背景图层：页面宽高 / 底色">
     <span class="ico">▣</span>
     <span class="nm">背景</span>
     <span style="display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid var(--line);background:${ab.background || '#fff'}"></span>
   </div>`;
-  box.innerHTML = `<div class="ltitle">图层（上为顶层）</div>` + (rows || '') + bgRow;
+  box.innerHTML = `<div class="ltitle">图层（上为顶层）</div>` + (rows.join('') || '') + bgRow;
+}
+function layerRowIds(idx) {
+  const row = layerRows[idx];
+  if (!row) return [];
+  const ab = activeBoard();
+  if (row.type === 'group') return ab.elements.filter((e) => e.group === row.gid).map((e) => e.id);
+  const el = ab.elements.find((e) => e.id === row.id);
+  return el && el.group ? ab.elements.filter((e) => e.group === el.group).map((e) => e.id) : [row.id];
+}
+function layerSelectCommit() {
+  bgSelected = false;
+  selectedId = selectedIds[selectedIds.length - 1] || null;
+  applySelectionHighlight();
+  populatePanel(selectedEl());
+  renderLayers();
+  renderSelection();
+}
+function layerRowClick(e, idx) {
+  if (!e) return;
+  e.preventDefault();
+  const row = layerRows[idx];
+  if (!row) return;
+  const ids = layerRowIds(idx);
+  if (!ids.length) return;
+  if (e.ctrlKey || e.metaKey) {
+    const all = ids.every((id) => selectedIds.includes(id));
+    if (all) selectedIds = selectedIds.filter((id) => !ids.includes(id));
+    else ids.forEach((id) => { if (!selectedIds.includes(id)) selectedIds.push(id); });
+    layerAnchor = idx;
+    layerSelectCommit();
+    return;
+  }
+  if (e.shiftKey && layerAnchor >= 0) {
+    const a = Math.min(layerAnchor, idx), b = Math.max(layerAnchor, idx);
+    const set = new Set();
+    for (let i = a; i <= b && i < layerRows.length; i++) layerRowIds(i).forEach((id) => set.add(id));
+    selectedIds = [...set];
+    layerSelectCommit();
+    return;
+  }
+  layerAnchor = idx;
+  if (row.type === 'group') selectGroup(row.gid); else select(row.id);
 }
 function renameLayer(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; const v = prompt('图层名称', elName(el)); if (v === null) return; el.name = v.trim() || elName(el); snapshot('layer:rename:' + id, true); render(); }
 function toggleVisible(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; el.visible = el.visible === false ? true : false; snapshot('layer:visible:' + id, true); render(); }
@@ -482,14 +631,59 @@ let dragLayerId = null;
 function layerDragStart(e, id) { dragLayerId = id; try { e.dataTransfer.effectAllowed = 'move'; } catch (x) {} }
 function layerDrop(e, targetId) {
   e.preventDefault();
-  if (!dragLayerId || dragLayerId === targetId) return;
+  if (!dragLayerId || dragLayerId === targetId) { dragLayerId = null; return; }
   const ab = activeBoard();
-  const from = ab.elements.findIndex((x) => x.id === dragLayerId);
-  const to = ab.elements.findIndex((x) => x.id === targetId);
-  if (from < 0 || to < 0) return;
-  const [item] = ab.elements.splice(from, 1);
-  ab.elements.splice(to, 0, item);
-  snapshot('layer:reorder:' + dragLayerId, true);
+  const dragGid = dragLayerId.startsWith('g:') ? dragLayerId.slice(2) : null;
+  const targetGid = targetId.startsWith('g:') ? targetId.slice(2) : null;
+  const topFirst = ab.elements.slice().reverse();
+  const moveBlock = (ids, anchorId) => {
+    const set = new Set(ids);
+    const block = topFirst.filter((x) => set.has(x.id));
+    if (!block.length) return false;
+    const rest = topFirst.filter((x) => !set.has(x.id));
+    const ai = rest.findIndex((x) => x.id === anchorId);
+    if (ai < 0) return false;
+    rest.splice(ai, 0, ...block);
+    ab.elements = rest.reverse();
+    return true;
+  };
+  if (dragGid) {
+    const members = ab.elements.filter((x) => x.group === dragGid);
+    if (targetGid) {
+      if (targetGid === dragGid) { dragLayerId = null; return; }
+      const tm = ab.elements.filter((x) => x.group === targetGid);
+      if (!tm.length) { dragLayerId = null; return; }
+      if (!moveBlock(members.map((x) => x.id), tm[tm.length - 1].id)) { dragLayerId = null; return; }
+    } else {
+      const t = ab.elements.find((x) => x.id === targetId);
+      if (!t || t.group) { dragLayerId = null; return; }
+      if (!moveBlock(members.map((x) => x.id), t.id)) { dragLayerId = null; return; }
+    }
+  } else {
+    const dragEl = ab.elements.find((x) => x.id === dragLayerId);
+    if (!dragEl) { dragLayerId = null; return; }
+    if (dragEl.group) {
+      const t = ab.elements.find((x) => x.id === targetId);
+      if (!t || t.group !== dragEl.group) { toast('组内元素只能在组内调整层级'); dragLayerId = null; return; }
+      const members = ab.elements.filter((x) => x.group === dragEl.group);
+      const mi = members.findIndex((x) => x.id === dragEl.id);
+      const ti = members.findIndex((x) => x.id === t.id);
+      if (mi < 0 || ti < 0 || mi === ti) { dragLayerId = null; return; }
+      members.splice(mi, 1);
+      members.splice(ti, 0, dragEl);
+      const firstPos = ab.elements.findIndex((x) => x.group === dragEl.group);
+      ab.elements = ab.elements.filter((x) => x.group !== dragEl.group);
+      ab.elements.splice(firstPos, 0, ...members);
+    } else {
+      if (targetGid || (ab.elements.find((x) => x.id === targetId) || {}).group) { toast('不能把元素拖进组里'); dragLayerId = null; return; }
+      const to = ab.elements.findIndex((x) => x.id === targetId);
+      const from = ab.elements.indexOf(dragEl);
+      if (from < 0 || to < 0) { dragLayerId = null; return; }
+      const [item] = ab.elements.splice(from, 1);
+      ab.elements.splice(to, 0, item);
+    }
+  }
+  snapshot('layer:reorder', true);
   dragLayerId = null;
   render();
 }
@@ -497,6 +691,17 @@ function layerDrop(e, targetId) {
 function renderSelection() {
   const board = $('board');
   const old = $('sel-overlay'); if (old) old.remove();
+  const oldm = $('multi-overlay'); if (oldm) oldm.remove();
+  const sel = selectedEls().filter((e) => e.visible !== false);
+  if (sel.length > 1) {
+    const minX = Math.min(...sel.map((e) => e.x)), minY = Math.min(...sel.map((e) => e.y));
+    const maxX = Math.max(...sel.map((e) => e.x + e.w)), maxY = Math.max(...sel.map((e) => e.y + e.h));
+    const d = document.createElement('div');
+    d.id = 'multi-overlay';
+    d.style.cssText = `position:absolute;left:${minX}px;top:${minY}px;width:${maxX - minX}px;height:${maxY - minY}px;border:1.5px dashed var(--moss);border-radius:2px;pointer-events:none;z-index:5;`;
+    board.appendChild(d);
+    return;
+  }
   const el = selectedEl();
   if (!el || el.visible === false || selectedIds.length !== 1) return;
   const ov = document.createElement('div');
@@ -585,6 +790,7 @@ function ensureImageRatio(el, cb) {
 }
 
 function startResize(e, el, dir) {
+  if (e.button !== 0) return;
   e.stopPropagation(); e.preventDefault();
   const s = scale();
   const sx = e.clientX, sy = e.clientY;
@@ -623,6 +829,7 @@ function startResize(e, el, dir) {
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
 }
 function startRotate(e, el) {
+  if (e.button !== 0) return;
   e.stopPropagation(); e.preventDefault();
   const d = document.querySelector(`[data-id="${CSS.escape(el.id)}"]`);
   if (!d) return;
@@ -641,6 +848,7 @@ function startRotate(e, el) {
 }
 
 function onPointerDown(e, el) {
+  if (e.button !== 0) return;
   e.stopPropagation();
   if (e.shiftKey) { toggleSelect(el.id); return; }
   if (el.locked) { select(el.id); return; }
@@ -1218,6 +1426,22 @@ function onAddElFile(e) { const f = e.target.files && e.target.files[0]; e.targe
 
 function reorder(dir) {
   const ab = activeBoard();
+  const els = selectedEls();
+  const gids = [...new Set(els.map((e) => e.group).filter(Boolean))];
+  const wholeGroup = gids.length === 1 && els.length > 0 && els.every((e) => e.group === gids[0]);
+  if (wholeGroup) {
+    const topFirst = ab.elements.slice().reverse();
+    const block = topFirst.filter((e) => e.group === gids[0]);
+    const rest = topFirst.filter((e) => e.group !== gids[0]);
+    const k = topFirst.findIndex((e) => e.group === gids[0]);
+    const ni = Math.max(0, Math.min(rest.length, k + dir));
+    rest.splice(ni, 0, ...block);
+    ab.elements = rest.reverse();
+    snapshot('reorder:group:' + gids[0], true);
+    render();
+    renderLayers();
+    return;
+  }
   const i = ab.elements.findIndex((e) => e.id === selectedId);
   const j = i + dir;
   if (i < 0 || j < 0 || j >= ab.elements.length) return;
@@ -1232,6 +1456,7 @@ function del() {
   const ids = selectedIds.length ? selectedIds.slice() : (selectedId ? [selectedId] : []);
   if (!ids.length) return;
   ab.elements = ab.elements.filter((e) => !ids.includes(e.id));
+  ab.groups = (ab.groups || []).filter((g) => ab.elements.some((e) => e.group === g.id));
   clearSel();
   snapshot('del', true);
   render();
@@ -1263,7 +1488,7 @@ function createPage() {
   const kind = $('pm-kind').value;
   const w = Math.max(1, Math.round(+$('pm-w').value || 1080));
   const h = Math.max(1, Math.round(+$('pm-h').value || 1440));
-  const page = { id: 'page-' + Date.now().toString(36), name, kind: kind === 'custom' ? 'note' : kind, width: w, height: h, background: '#FBF7F0', elements: [], placeholders: [] };
+  const page = { id: 'page-' + Date.now().toString(36), name, kind: kind === 'custom' ? 'note' : kind, width: w, height: h, background: '#FBF7F0', elements: [], placeholders: [], groups: [] };
   template.pages.push(page);
   activeId = page.id;
   clearSel();
@@ -1355,9 +1580,18 @@ function dupPage(id) {
   const page = clone(src);
   page.id = uniquePageId();
   page.name = uniquePageName(src.name + ' 副本');
+  const gmap = {};
+  page.groups = [];
+  for (const gid of new Set((src.elements || []).map((e) => e.group).filter(Boolean))) {
+    const sg = (src.groups || []).find((g) => g.id === gid);
+    const ng = { id: newGroupId(), name: sg ? sg.name : '组', collapsed: sg ? !!sg.collapsed : false };
+    gmap[gid] = ng.id;
+    page.groups.push(ng);
+  }
   page.elements = (src.elements || []).map((el) => {
     const c = clone(el);
     c.id = uniqueElId();
+    if (c.group) c.group = gmap[c.group] || null;
     if (c.content) c.content = replacePhTokens(c.content, map);
     if (c.src) c.src = replacePhTokens(c.src, map);
     return c;
@@ -1428,6 +1662,7 @@ async function loadTemplate(name) {
     template.name = name;
     currentTemplateName = name;
     ensurePhTypes();
+    for (const pg of template.pages) normalizeGroups(pg);
     activeId = template.pages[0].id;
     clearSel();
     history = [clone(template)]; index = 0; updateButtons();
@@ -1519,6 +1754,7 @@ function downloadAll() {
   template.globalKeys = template.globalKeys || [];
   currentTemplateName = (t && t.name) ? t.name : null;
   ensurePhTypes();
+  for (const pg of template.pages) normalizeGroups(pg);
   activeId = template.pages[0].id;
   history = [clone(template)]; index = 0; updateButtons();
   applySavedWidths();
@@ -1788,27 +2024,70 @@ async function saveContent() {
 }
 
 /* ---- 多选 / 复制 / 组合 / 框选 ---- */
-let clipboard = [];
-function copySel() { const els = selectedEls(); if (!els.length) return; clipboard = els.map((e) => clone(e)); toast('已复制 ' + clipboard.length + ' 个元素'); }
-function pasteClip() {
-  if (!clipboard.length) return;
+let clipboard = null;
+function copySel() {
+  const els = selectedEls(); if (!els.length) return;
   const ab = activeBoard();
-  const news = clipboard.map((e) => { const c = clone(e); c.id = 'el-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); c.x += 16; c.y += 16; return c; });
-  ab.elements.push(...news);
-  selectedIds = news.map((e) => e.id); selectedId = selectedIds[selectedIds.length - 1];
-  applySelectionHighlight(); snapshot('paste', true); render(); populatePanel(selectedEl()); toast('已粘贴');
+  const gids = [...new Set(els.map((e) => e.group).filter(Boolean))];
+  if (gids.length === 1 && els.every((e) => e.group === gids[0])) {
+    const g = groupById(ab, gids[0]);
+    clipboard = { kind: 'group', name: (g && g.name) || '组', elements: els.map((e) => clone(e)) };
+    toast('已复制组（' + els.length + ' 个元素）');
+  } else {
+    clipboard = { kind: 'elements', elements: els.map((e) => clone(e)) };
+    toast('已复制 ' + els.length + ' 个元素');
+  }
+}
+function pasteClip() {
+  if (!clipboard || !clipboard.elements || !clipboard.elements.length) return;
+  const ab = activeBoard();
+  const mk = (e) => { const c = clone(e); c.id = 'el-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6); c.x += 16; c.y += 16; return c; };
+  if (clipboard.kind === 'group') {
+    ab.groups = ab.groups || [];
+    const gid = newGroupId();
+    const gname = uniqueCopyGroupName(ab, clipboard.name + ' 副本');
+    ab.groups.push({ id: gid, name: gname, collapsed: false });
+    const news = clipboard.elements.map((e) => { const c = mk(e); c.group = gid; return c; });
+    ab.elements.push(...news);
+    selectedIds = news.map((e) => e.id); selectedId = selectedIds[selectedIds.length - 1];
+    snapshot('paste:group', true); render(); populatePanel(selectedEl()); renderLayers();
+    toast('已粘贴组：' + gname);
+  } else {
+    const news = clipboard.elements.map((e) => { const c = mk(e); c.group = null; return c; });
+    ab.elements.push(...news);
+    selectedIds = news.map((e) => e.id); selectedId = selectedIds[selectedIds.length - 1];
+    applySelectionHighlight(); snapshot('paste', true); render(); populatePanel(selectedEl()); renderLayers();
+    toast('已粘贴');
+  }
 }
 function duplicateSel() { copySel(); pasteClip(); }
 function groupSel() {
   if (selectedIds.length < 2) { toast('至少选中 2 个元素再组合'); return; }
-  const gid = 'g-' + Date.now().toString(36);
-  activeBoard().elements.forEach((e) => { if (selectedIds.includes(e.id)) e.group = gid; });
-  snapshot('group', true); render(); toast('已组合');
+  const ab = activeBoard();
+  ab.groups = ab.groups || [];
+  const gid = newGroupId();
+  const name = uniqueGroupName(ab);
+  const set = new Set(selectedIds);
+  const block = ab.elements.filter((e) => set.has(e.id));
+  block.forEach((e) => { e.group = gid; });
+  ab.elements = ab.elements.filter((e) => !set.has(e.id)).concat(block);
+  ab.groups.push({ id: gid, name, collapsed: false });
+  ab.groups = ab.groups.filter((g) => g.id === gid || ab.elements.some((e) => e.group === g.id));
+  selectedIds = block.map((e) => e.id);
+  selectedId = selectedIds[selectedIds.length - 1];
+  snapshot('group', true); render(); populatePanel(selectedEl()); renderLayers();
+  toast('已组合：' + name);
 }
 function ungroupSel() {
-  let n = 0;
-  activeBoard().elements.forEach((e) => { if (selectedIds.includes(e.id) && e.group) { e.group = null; n++; } });
-  snapshot('ungroup', true); render(); toast(n ? '已取消组合' : '没有组合可选');
+  const ab = activeBoard();
+  const ids = new Set(selectedIds);
+  const gids = new Set(ab.elements.filter((e) => ids.has(e.id) && e.group).map((e) => e.group));
+  if (!gids.size) { toast('没有组合可选'); return; }
+  ab.elements.forEach((e) => { if (gids.has(e.group)) e.group = null; });
+  ab.groups = (ab.groups || []).filter((g) => !gids.has(g.id));
+  clearSel();
+  snapshot('ungroup', true); render(); populatePanel(null); renderLayers();
+  toast('已取消组合');
 }
 function startBoxSelect(e) {
   const st = $('stage'); if (!st) return;
@@ -1851,6 +2130,77 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'g' && !e.shiftKey) { e.preventDefault(); groupSel(); }
   else if (k === 'g' && e.shiftKey) { e.preventDefault(); ungroupSel(); }
 });
+
+/* ---- 右键菜单（拦截浏览器默认菜单） ---- */
+let ctxMenuEl = null;
+function hideCtxMenu() { if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; } }
+function ctxMenuItems() {
+  const els = selectedEls();
+  const has = els.length > 0;
+  const gids = [...new Set(els.map((e) => e.group).filter(Boolean))];
+  const wholeGroup = gids.length === 1 && els.every((e) => e.group === gids[0]);
+  const canPaste = !!(clipboard && clipboard.elements && clipboard.elements.length);
+  return [
+    { label: '复制', key: 'Ctrl+C', enabled: has, run: () => copySel() },
+    { label: '粘贴', key: 'Ctrl+V', enabled: canPaste, run: () => pasteClip() },
+    { label: '原地复制', key: 'Ctrl+D', enabled: has, run: () => duplicateSel() },
+    { sep: true },
+    wholeGroup
+      ? { label: '取消组合', key: 'Ctrl+Shift+G', enabled: has, run: () => ungroupSel() }
+      : { label: '组合', key: 'Ctrl+G', enabled: els.length > 1, run: () => groupSel() },
+    { label: '上移一层', enabled: has, run: () => reorder(-1) },
+    { label: '下移一层', enabled: has, run: () => reorder(1) },
+    { sep: true },
+    { label: '删除', key: 'Delete', enabled: has, danger: true, run: () => del() },
+  ];
+}
+function showCtxMenu(x, y) {
+  hideCtxMenu();
+  const items = ctxMenuItems();
+  const m = document.createElement('div');
+  m.id = 'ctx-menu';
+  m.style.visibility = 'hidden';
+  m.innerHTML = items.map((it, i) => it.sep ? '<div class="ctx-sep"></div>' : `<div class="ctx-item ${it.enabled ? '' : 'off'} ${it.danger ? 'danger' : ''}" data-i="${i}">${it.label}<span class="k">${it.key || ''}</span></div>`).join('');
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 6)) + 'px';
+  m.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 6)) + 'px';
+  m.style.visibility = 'visible';
+  m.addEventListener('click', (ev) => {
+    const cell = ev.target.closest('.ctx-item');
+    if (!cell) return;
+    const it = items[+cell.dataset.i];
+    if (!it || !it.enabled) return;
+    hideCtxMenu();
+    it.run();
+  });
+  ctxMenuEl = m;
+}
+document.addEventListener('contextmenu', (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('input,textarea,select,[contenteditable="true"]')) return;
+  e.preventDefault();
+  if (t.closest('#board .el')) {
+    const id = t.closest('#board .el').dataset.id;
+    if (id && !selectedIds.includes(id)) select(id);
+  } else if (t.closest('#layers-list .layer')) {
+    const row = t.closest('#layers-list .layer');
+    if (row.dataset.gid) {
+      const ids = activeBoard().elements.filter((e) => e.group === row.dataset.gid).map((e) => e.id);
+      if (!ids.every((id) => selectedIds.includes(id))) selectGroup(row.dataset.gid);
+    } else if (row.dataset.id && !selectedIds.includes(row.dataset.id)) {
+      select(row.dataset.id);
+    }
+  }
+  showCtxMenu(e.clientX, e.clientY);
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!e.target.closest || !e.target.closest('#ctx-menu')) hideCtxMenu();
+}, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideCtxMenu(); });
+window.addEventListener('resize', hideCtxMenu);
+window.addEventListener('blur', hideCtxMenu);
 
 async function addImageFromFile(f, x, y) {
   if (!/^image\//.test(f.type) && !/\.(png|jpe?g|gif|webp|svg)$/i.test(f.name)) { toast('请选择图片文件'); return; }
@@ -1898,6 +2248,7 @@ $('canvas').addEventListener('dblclick', (e) => {
   viewZoom = 1; panX = 0; panY = 0; render(); toast('已复位视图');
 });
 $('canvas').addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
   if (e.target.closest('.el') || e.target.closest('.rz') || e.target.closest('.rz-rotate')) return;
   if (e.shiftKey) { startBoxSelect(e); return; }
   const sx = e.clientX, sy = e.clientY, ox = panX, oy = panY;
