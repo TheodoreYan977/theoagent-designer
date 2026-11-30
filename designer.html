@@ -34,6 +34,25 @@
   #board .el{position:absolute;cursor:move;}
   #board .el.selected{outline:2px solid var(--accent);outline-offset:1px;}
   #board .el:hover{outline:1px dashed var(--moss);}
+  #canvas{position:relative;}
+  #ruler-h,#ruler-v{position:absolute;z-index:30;display:none;background:#232323;touch-action:none;}
+  #ruler-h{height:20px;cursor:ns-resize;}
+  #ruler-v{width:20px;cursor:ew-resize;}
+  body.ruler-on #ruler-h,body.ruler-on #ruler-v{display:block;}
+  #guides{position:absolute;inset:0;z-index:20;pointer-events:none;}
+  .guide{position:absolute;z-index:20;pointer-events:auto;}
+  .guide.h{left:0;right:0;height:9px;cursor:ns-resize;}
+  .guide.v{top:0;bottom:0;width:9px;cursor:ew-resize;}
+  .guide::after{content:'';position:absolute;background:#4ec9ff;opacity:.85;}
+  .guide.h::after{left:0;right:0;top:4px;height:1px;}
+  .guide.v::after{top:0;bottom:0;left:4px;width:1px;}
+  .guide.h:hover::after,.guide.v:hover::after{background:#7fe0ff;opacity:1;}
+  #viewopts{padding:2px 2px 8px;border-bottom:1px solid var(--line);margin-bottom:6px;}
+  #viewopts .vrow{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;color:var(--ink);margin-bottom:6px;}
+  #viewopts .vrow .vhint{font-size:11px;color:var(--muted);}
+  #viewopts input[type=checkbox]{accent-color:var(--moss);}
+  #viewopts .mini{padding:2px 8px;border:1px solid var(--line);background:#1c1c1c;color:var(--ink);border-radius:6px;font-size:11px;cursor:pointer;}
+  #viewopts .mini:hover{border-color:var(--moss);}
   #sel-overlay{position:absolute;pointer-events:none;z-index:10;transform-origin:center;}
   #sel-overlay .rz{position:absolute;width:12px;height:12px;background:#fff;border:2px solid var(--accent);border-radius:2px;transform:translate(-50%,-50%);pointer-events:auto;}
   #sel-overlay .rz-rotate{position:absolute;left:50%;top:-30px;width:14px;height:14px;border-radius:50%;background:var(--moss);cursor:grab;transform:translate(-50%,-50%);pointer-events:auto;}
@@ -192,9 +211,9 @@
 <main>
   <aside id="content-panel"></aside>
   <div class="resizer" id="rz-content"></div>
-  <div id="canvas"><div id="stage"><div id="board"></div></div></div>
+  <div id="canvas"><canvas id="ruler-h"></canvas><canvas id="ruler-v"></canvas><div id="stage"><div id="board"></div><div id="guides"></div></div></div>
   <div class="resizer" id="rz-layers"></div>
-  <aside id="layers"></aside>
+  <aside id="layers"><div id="viewopts"></div><div id="layers-list"></div></aside>
   <aside id="panel"><div id="props"></div></aside>
   <div id="toolbar">
     <button class="tb" onclick="openAddEl('text')" title="文字">T</button>
@@ -290,6 +309,7 @@ let template = null, sample = null, activeId = 'cover', selectedId = null, selec
 let currentTemplateName = null;   // null = 默认 template.json；否则为模板库里的模板名
 let history = [], index = -1, lastSnapKey = '', lastSnapTime = 0;
 let viewZoom = 1, panX = 0, panY = 0;
+let rulerState = { ruler: false, pages: {} };
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 const $ = (id) => document.getElementById(id);
@@ -433,11 +453,12 @@ function render() {
   for (const el of ab.elements) board.appendChild(elementDiv(el));
   renderLayers();
   renderSelection();
+  drawGuides();
 }
 
 function elName(el) { return el.name || (el.type === 'text' ? '文字' : el.type === 'image' ? '图片' : '色块'); }
 function renderLayers() {
-  const box = $('layers'); if (!box) return;
+  const box = $('layers-list'); if (!box) return;
   const ab = activeBoard();
   const rows = ab.elements.slice().reverse().map((el) =>
     `<div class="layer ${el.id === selectedId ? 'sel' : ''} ${el.visible === false ? 'hidden' : ''}" onclick="select('${el.id}')" ondblclick="renameLayer('${el.id}')" draggable="true" ondragstart="layerDragStart(event,'${el.id}')" ondrop="layerDrop(event,'${el.id}')" ondragover="event.preventDefault()" title="双击重命名">
@@ -1502,6 +1523,7 @@ function downloadAll() {
   history = [clone(template)]; index = 0; updateButtons();
   applySavedWidths();
   buildTabs();
+  initRulers();
   render();
   updateTplBadge();
   populatePanel(null);
@@ -1863,7 +1885,7 @@ canvasEl.addEventListener('drop', (e) => {
 });
 
 // 缩放 / 平移 / 复位
-function applyPan() { const st = $('stage'); if (st) st.style.transform = `translate(${panX}px,${panY}px)`; }
+function applyPan() { const st = $('stage'); if (st) st.style.transform = `translate(${panX}px,${panY}px)`; drawRulers(); }
 function resetView() { viewZoom = 1; panX = 0; panY = 0; render(); toast('已回到画布中心'); }
 $('canvas').addEventListener('wheel', (e) => {
   if (!e.ctrlKey) return;
@@ -1883,6 +1905,167 @@ $('canvas').addEventListener('pointerdown', (e) => {
   const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
 });
+/* ---- 标尺 + 参考线（PR2） ---- */
+function loadRulerState() {
+  try {
+    const raw = localStorage.getItem('dsh-ruler');
+    if (raw) {
+      const j = JSON.parse(raw);
+      rulerState = { ruler: !!j.ruler, pages: (j.pages && typeof j.pages === 'object') ? j.pages : {} };
+      return;
+    }
+  } catch (e) {}
+  rulerState = { ruler: false, pages: {} };
+}
+function saveRulerState() { try { localStorage.setItem('dsh-ruler', JSON.stringify(rulerState)); } catch (e) {} }
+function activeGuides() {
+  const id = activeBoard().id;
+  if (!Array.isArray(rulerState.pages[id])) rulerState.pages[id] = [];
+  return rulerState.pages[id];
+}
+function initRulers() {
+  const vo = $('viewopts');
+  if (vo && !vo.dataset.ready) {
+    vo.dataset.ready = '1';
+    vo.innerHTML = '<div class="ltitle">视图</div>' +
+      '<div class="vrow"><label for="ruler-chk">标尺</label><input type="checkbox" id="ruler-chk" onchange="toggleRuler(this.checked)"></div>' +
+      '<div class="vrow"><span class="vhint">参考线</span><button class="mini" onclick="clearGuides()" title="清除当前页面的参考线">清除本页</button></div>';
+  }
+  loadRulerState();
+  const ck = $('ruler-chk'); if (ck) ck.checked = rulerState.ruler;
+  document.body.classList.toggle('ruler-on', rulerState.ruler);
+  const h = $('ruler-h'), v = $('ruler-v');
+  if (h) h.addEventListener('pointerdown', (e) => startRulerDrag(e, 'h'));
+  if (v) v.addEventListener('pointerdown', (e) => startRulerDrag(e, 'v'));
+  drawRulers();
+  drawGuides();
+}
+function toggleRuler(on) {
+  rulerState.ruler = !!on;
+  saveRulerState();
+  document.body.classList.toggle('ruler-on', rulerState.ruler);
+  const ck = $('ruler-chk'); if (ck) ck.checked = rulerState.ruler;
+  drawRulers(); drawGuides();
+  toast(rulerState.ruler ? '标尺已开启：从标尺拖出参考线' : '标尺已关闭（参考线已隐藏）');
+}
+function clearGuides() {
+  rulerState.pages[activeBoard().id] = [];
+  saveRulerState(); drawGuides();
+  toast('已清除本页参考线');
+}
+function tickSteps(s) {
+  let minor = 10; while (minor * s < 5) minor *= 2;
+  let major = 100; while (major * s < 40) major *= 2;
+  if (major < minor) major = minor;
+  major = Math.ceil(major / minor) * minor;
+  return { minor, major };
+}
+function drawRulers() {
+  const h = $('ruler-h'), v = $('ruler-v');
+  if (!h || !v || !rulerState.ruler) return;
+  const c = $('canvas'), cr = c.getBoundingClientRect(), st = $('stage').getBoundingClientRect();
+  const ab = activeBoard();
+  const s = scale();
+  const dpr = window.devicePixelRatio || 1;
+  const steps = tickSteps(s);
+  const minor = steps.minor, major = steps.major;
+  const ox = Math.round(st.left - cr.left), oy = Math.round(st.top - cr.top);
+  const pw = Math.round(st.width), ph = Math.round(st.height);
+  h.style.left = ox + 'px'; h.style.top = (oy - 20) + 'px'; h.style.width = pw + 'px'; h.style.height = '20px';
+  v.style.left = (ox - 20) + 'px'; v.style.top = oy + 'px'; v.style.width = '20px'; v.style.height = ph + 'px';
+  h.width = Math.round(pw * dpr); h.height = Math.round(20 * dpr);
+  const hc = h.getContext('2d');
+  hc.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hc.fillStyle = '#232323'; hc.fillRect(0, 0, pw, 20);
+  hc.fillStyle = '#3a3a3a'; hc.fillRect(0, 19, pw, 1);
+  hc.font = '9px ui-monospace, monospace'; hc.textBaseline = 'top';
+  for (let p = 0; p <= ab.width; p += minor) {
+    const x = p * s;
+    if (x < -1 || x > pw + 1) continue;
+    const isMajor = p % major === 0;
+    hc.fillStyle = isMajor ? '#8a8a8a' : '#5a5a5a';
+    hc.fillRect(Math.round(x), 0, 1, isMajor ? 10 : 6);
+    if (isMajor) { hc.fillStyle = '#9a9a9a'; hc.fillText(String(p), Math.round(x) + 2, 10); }
+  }
+  v.width = Math.round(20 * dpr); v.height = Math.round(ph * dpr);
+  const vc = v.getContext('2d');
+  vc.setTransform(dpr, 0, 0, dpr, 0, 0);
+  vc.fillStyle = '#232323'; vc.fillRect(0, 0, 20, ph);
+  vc.fillStyle = '#3a3a3a'; vc.fillRect(19, 0, 1, ph);
+  vc.font = '9px ui-monospace, monospace'; vc.textBaseline = 'middle';
+  for (let p = 0; p <= ab.height; p += minor) {
+    const y = p * s;
+    if (y < -1 || y > ph + 1) continue;
+    const isMajor = p % major === 0;
+    vc.fillStyle = isMajor ? '#8a8a8a' : '#5a5a5a';
+    vc.fillRect(0, Math.round(y), isMajor ? 10 : 6, 1);
+    if (isMajor) {
+      vc.fillStyle = '#9a9a9a';
+      vc.save(); vc.translate(11, Math.round(y) + 2); vc.rotate(-Math.PI / 2); vc.fillText(String(p), 0, 0); vc.restore();
+    }
+  }
+}
+function drawGuides() {
+  const g = $('guides');
+  if (!g) return;
+  g.innerHTML = '';
+  if (!rulerState.ruler) return;
+  const s = scale();
+  for (const gd of activeGuides()) {
+    const isH = gd.axis === 'h';
+    const d = document.createElement('div');
+    d.className = 'guide ' + (isH ? 'h' : 'v');
+    d.title = '拖动移动，双击删除，拖回标尺删除';
+    if (isH) { d.style.top = (gd.pos * s - 4) + 'px'; d.style.left = '0'; d.style.right = '0'; }
+    else { d.style.left = (gd.pos * s - 4) + 'px'; d.style.top = '0'; d.style.bottom = '0'; }
+    d.addEventListener('pointerdown', (e) => startGuideDrag(e, gd));
+    d.addEventListener('dblclick', (e) => { e.stopPropagation(); e.preventDefault(); removeGuide(gd); });
+    g.appendChild(d);
+  }
+}
+function removeGuide(gd) {
+  const arr = activeGuides();
+  const i = arr.indexOf(gd);
+  if (i >= 0) arr.splice(i, 1);
+  saveRulerState(); drawGuides();
+}
+function pagePos(e, axis) {
+  const s = scale(), st = $('stage').getBoundingClientRect(), ab = activeBoard();
+  if (axis === 'h') return Math.max(0, Math.min(ab.height, Math.round((e.clientY - st.top) / s)));
+  return Math.max(0, Math.min(ab.width, Math.round((e.clientX - st.left) / s)));
+}
+function startRulerDrag(e, axis) {
+  e.preventDefault(); e.stopPropagation();
+  if (!rulerState.ruler) return;
+  const gd = { axis: axis, pos: pagePos(e, axis) };
+  activeGuides().push(gd);
+  saveRulerState(); drawGuides();
+  let entered = false;
+  const st = $('stage').getBoundingClientRect();
+  const inside = (ev) => ev.clientX >= st.left && ev.clientX <= st.right && ev.clientY >= st.top && ev.clientY <= st.bottom;
+  const move = (ev) => {
+    if (inside(ev)) entered = true;
+    gd.pos = pagePos(ev, axis);
+    drawGuides();
+  };
+  const up = () => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+    if (!entered) removeGuide(gd); else saveRulerState();
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+function startGuideDrag(e, gd) {
+  e.preventDefault(); e.stopPropagation();
+  const st = $('stage').getBoundingClientRect();
+  const move = (ev) => { gd.pos = pagePos(ev, gd.axis); drawGuides(); };
+  const up = (ev) => {
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+    const backToRuler = gd.axis === 'h' ? ev.clientY < st.top : ev.clientX < st.left;
+    if (backToRuler) removeGuide(gd); else saveRulerState();
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+}
+
 </script>
 </body>
 </html>
