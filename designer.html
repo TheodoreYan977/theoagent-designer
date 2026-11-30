@@ -193,6 +193,15 @@
   .addopt:hover{border-color:var(--moss);}
   .addopt .k{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .addopt .tag{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px;}
+  #settings-modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;z-index:150;}
+  #settings-modal.show{display:flex;}
+  .sc-hint{font-size:12px;color:var(--muted);line-height:1.6;}
+  .sc-list{display:flex;flex-direction:column;gap:5px;max-height:46vh;overflow-y:auto;padding-right:4px;}
+  .sc-row{display:flex;align-items:center;gap:10px;}
+  .sc-row .nm{flex:1;font-size:13px;color:var(--ink);}
+  .sc-key{border:1px solid var(--line);background:#1c1c1c;color:var(--ink);border-radius:6px;padding:4px 10px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;min-width:132px;text-align:center;cursor:pointer;}
+  .sc-key:hover{border-color:var(--moss);}
+  .sc-key.rec{border-color:var(--accent);color:var(--accent);}
 </style>
 </head>
 <body>
@@ -204,6 +213,7 @@
   <button class="tool" id="btn-undo" onclick="undo()">↶ 撤销</button>
   <button class="tool" id="btn-redo" onclick="redo()">↷ 重做</button>
   <button class="tool" onclick="openTplLib()">模板库</button>
+  <button class="tool" id="btn-settings" onclick="openSettings()" title="自定义快捷键">⚙ 设置</button>
   <button class="tool" onclick="saveCurrentSettings()">保存当前设置</button>
   <button class="tool primary" onclick="save()">保存模板</button>
   <button class="tool" onclick="exportPng()">导出 PNG</button>
@@ -306,6 +316,25 @@
       </div>
     </div>
     <input type="file" id="add-el-file" accept="image/*" style="display:none" onchange="onAddElFile(event)">
+  </div>
+</div>
+
+<div id="settings-modal">
+  <div class="pm-box" style="width:660px;max-height:82vh">
+    <h3>设置 · 快捷键</h3>
+    <div class="sc-hint">点右侧组合键后按下新的按键即可改键（Esc 取消）。设置同时保存在本机浏览器与项目根目录 <code>settings.json</code>，换电脑时随文件夹带走；也可用「导出/导入」备份。模板库里同一份设置对所有模板生效。</div>
+    <div id="sc-list" class="sc-list"></div>
+    <div class="pm-actions" style="justify-content:space-between">
+      <div style="display:flex;gap:8px">
+        <button type="button" onclick="exportShortcuts()">导出设置</button>
+        <button type="button" onclick="importShortcuts()">导入设置</button>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button type="button" onclick="resetShortcuts()">恢复默认</button>
+        <button class="primary" onclick="closeSettings()">完成</button>
+      </div>
+    </div>
+    <input type="file" id="sc-file" accept="application/json,.json" style="display:none" onchange="importShortcutsFile(event)">
   </div>
 </div>
 
@@ -1803,6 +1832,7 @@ function downloadAll() {
   populatePanel(null);
   renderContentPanel();
   initResizers();
+  loadShortcuts();
   window.addEventListener('resize', render);
 })();
 
@@ -2154,20 +2184,171 @@ function startBoxSelect(e) {
   window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
 }
 
+/* ---- 快捷键：可自定义，存 localStorage + 项目根 settings.json（随文件夹迁移） ---- */
+const SHORTCUT_SPECS = [
+  { id: 'undo', label: '撤销', def: 'ctrl+z' },
+  { id: 'redo', label: '重做', def: 'ctrl+shift+z' },
+  { id: 'copy', label: '复制', def: 'ctrl+c' },
+  { id: 'paste', label: '粘贴', def: 'ctrl+v' },
+  { id: 'duplicate', label: '原地复制', def: 'ctrl+d' },
+  { id: 'delete', label: '删除选中', def: 'delete' },
+  { id: 'group', label: '组合', def: 'ctrl+g' },
+  { id: 'ungroup', label: '取消组合', def: 'ctrl+shift+g' },
+  { id: 'forward', label: '上移一层', def: 'ctrl+]' },
+  { id: 'backward', label: '下移一层', def: 'ctrl+[' },
+  { id: 'save', label: '保存模板', def: 'ctrl+s' },
+  { id: 'saveSettings', label: '保存当前设置', def: 'ctrl+shift+s' },
+  { id: 'exportPng', label: '导出 PNG', def: 'ctrl+e' },
+  { id: 'prevPage', label: '上一页', def: 'alt+arrowup' },
+  { id: 'nextPage', label: '下一页', def: 'alt+arrowdown' },
+  { id: 'zoomIn', label: '放大画布', def: 'ctrl+=' },
+  { id: 'zoomOut', label: '缩小画布', def: 'ctrl+-' },
+  { id: 'zoomReset', label: '复位视图', def: 'ctrl+0' },
+  { id: 'toggleRuler', label: '显示/隐藏标尺', def: 'alt+r' },
+  { id: 'alignLeft', label: '左对齐', def: 'alt+shift+l' },
+  { id: 'alignHCenter', label: '水平居中', def: 'alt+shift+h' },
+  { id: 'alignRight', label: '右对齐', def: 'alt+shift+r' },
+  { id: 'alignTop', label: '顶部对齐', def: 'alt+shift+t' },
+  { id: 'alignVCenter', label: '垂直居中', def: 'alt+shift+v' },
+  { id: 'alignBottom', label: '底部对齐', def: 'alt+shift+b' },
+];
+const SHORTCUT_KEY = 'dsh-shortcuts-v1';
+let shortcuts = {};
+let recordingId = null;
+let shortcutMap = new Map();
+
+function defaultShortcuts() { const o = {}; for (const s of SHORTCUT_SPECS) o[s.id] = s.def; return o; }
+function comboOf(e) {
+  const parts = [];
+  if (e.ctrlKey || e.metaKey) parts.push('ctrl');
+  if (e.shiftKey) parts.push('shift');
+  if (e.altKey) parts.push('alt');
+  let k = String(e.key || '').toLowerCase();
+  if (k === ' ') k = 'space';
+  parts.push(k);
+  return parts.join('+');
+}
+function comboLabel(combo) {
+  const glyph = { arrowup: '↑', arrowdown: '↓', arrowleft: '←', arrowright: '→', delete: 'Del', space: 'Space' };
+  return String(combo || '').split('+').map((t) => (t === 'ctrl' ? 'Ctrl' : t === 'shift' ? 'Shift' : t === 'alt' ? 'Alt' : (glyph[t] || t.toUpperCase()))).join(' + ');
+}
+function shortcutActionLabel(id) { const s = SHORTCUT_SPECS.find((x) => x.id === id); return s ? s.label : id; }
+function buildShortcutMap() { shortcutMap = new Map(); for (const s of SHORTCUT_SPECS) { const c = shortcuts[s.id]; if (c) shortcutMap.set(c, s.id); } }
+function stepPage(dir) {
+  const pages = template.pages; if (!pages || pages.length < 2) return;
+  const i = pages.findIndex((p) => p.id === activeId);
+  const n = pages[(i + dir + pages.length) % pages.length];
+  switchBoard(n.id);
+}
+function zoomBy(f) { viewZoom = Math.max(0.2, Math.min(4, viewZoom * f)); render(); }
+function runShortcut(id) {
+  switch (id) {
+    case 'undo': undo(); break;
+    case 'redo': redo(); break;
+    case 'copy': copySel(); break;
+    case 'paste': pasteClip(); break;
+    case 'duplicate': duplicateSel(); break;
+    case 'delete': del(); break;
+    case 'group': groupSel(); break;
+    case 'ungroup': ungroupSel(); break;
+    case 'forward': reorder(-1); break;
+    case 'backward': reorder(1); break;
+    case 'save': save(); break;
+    case 'saveSettings': saveCurrentSettings(); break;
+    case 'exportPng': exportPng(); break;
+    case 'prevPage': stepPage(-1); break;
+    case 'nextPage': stepPage(1); break;
+    case 'zoomIn': zoomBy(1.1); break;
+    case 'zoomOut': zoomBy(0.9); break;
+    case 'zoomReset': resetView(); break;
+    case 'toggleRuler': toggleRuler(!rulerState.ruler); break;
+    case 'alignLeft': alignSel('left'); break;
+    case 'alignHCenter': alignSel('hcenter'); break;
+    case 'alignRight': alignSel('right'); break;
+    case 'alignTop': alignSel('top'); break;
+    case 'alignVCenter': alignSel('vcenter'); break;
+    case 'alignBottom': alignSel('bottom'); break;
+  }
+}
+
+function loadShortcuts() {
+  shortcuts = defaultShortcuts();
+  try { const raw = localStorage.getItem(SHORTCUT_KEY); if (raw) { const j = JSON.parse(raw); if (j && typeof j === 'object') for (const s of SHORTCUT_SPECS) if (typeof j[s.id] === 'string' && j[s.id]) shortcuts[s.id] = j[s.id]; } } catch (e) {}
+  buildShortcutMap();
+  fetch('/api/settings').then((r) => (r.ok ? r.json() : null)).then((j) => {
+    if (j && j.shortcuts && typeof j.shortcuts === 'object') {
+      for (const s of SHORTCUT_SPECS) if (typeof j.shortcuts[s.id] === 'string' && j.shortcuts[s.id]) shortcuts[s.id] = j.shortcuts[s.id];
+      buildShortcutMap();
+    }
+    if ($('settings-modal') && $('settings-modal').classList.contains('show')) renderShortcutList();
+  }).catch(() => {});
+}
+function applyShortcuts(next) {
+  shortcuts = defaultShortcuts();
+  for (const s of SHORTCUT_SPECS) if (next && typeof next[s.id] === 'string' && next[s.id].trim()) shortcuts[s.id] = next[s.id].trim();
+  buildShortcutMap();
+  try { localStorage.setItem(SHORTCUT_KEY, JSON.stringify(shortcuts)); } catch (e) {}
+  fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shortcuts }) }).catch(() => {});
+  renderShortcutList();
+}
+function renderShortcutList() {
+  const box = $('sc-list'); if (!box) return;
+  box.innerHTML = SHORTCUT_SPECS.map((s) => `<div class="sc-row"><span class="nm">${escHtml(s.label)}</span><button type="button" class="sc-key ${recordingId === s.id ? 'rec' : ''}" onclick="startRecord('${s.id}')">${recordingId === s.id ? '按下组合键…' : escHtml(comboLabel(shortcuts[s.id]))}</button></div>`).join('');
+}
+function startRecord(id) { recordingId = id; renderShortcutList(); }
+function recordCombo(e) {
+  if (e.key === 'Escape') { recordingId = null; renderShortcutList(); return; }
+  const k = String(e.key || '').toLowerCase();
+  if (['control', 'shift', 'alt', 'meta'].includes(k)) return;
+  const combo = comboOf(e);
+  const taken = SHORTCUT_SPECS.find((s) => s.id !== recordingId && shortcuts[s.id] === combo);
+  if (taken) { toast('该组合键已被「' + taken.label + '」占用'); recordingId = null; renderShortcutList(); return; }
+  const id = recordingId; recordingId = null;
+  applyShortcuts({ ...shortcuts, [id]: combo });
+  toast('已改键：' + shortcutActionLabel(id) + ' → ' + comboLabel(combo));
+}
+function openSettings() { $('settings-modal').classList.add('show'); renderShortcutList(); }
+function closeSettings() { recordingId = null; $('settings-modal').classList.remove('show'); }
+function resetShortcuts() { applyShortcuts(defaultShortcuts()); toast('已恢复默认快捷键'); }
+function exportShortcuts() {
+  const blob = new Blob([JSON.stringify({ version: 1, shortcuts }, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'dsh-shortcuts.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('已导出 dsh-shortcuts.json');
+}
+function importShortcuts() { $('sc-file').click(); }
+function importShortcutsFile(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const j = JSON.parse(String(reader.result));
+      const sc = j && j.shortcuts ? j.shortcuts : j;
+      if (!sc || typeof sc !== 'object') throw new Error('bad');
+      applyShortcuts(sc);
+      toast('已导入快捷键设置');
+    } catch (err) { toast('导入失败：文件格式不对'); }
+    ev.target.value = '';
+  };
+  reader.readAsText(f);
+}
+
 window.addEventListener('keydown', (e) => {
-  const tag = (document.activeElement && document.activeElement.tagName) || '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-  const k = e.key.toLowerCase();
-  if (e.key === 'Delete' || e.key === 'Backspace') { if (selectedIds.length) { e.preventDefault(); del(); } return; }
-  if (!(e.ctrlKey || e.metaKey)) return;
-  if (k === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-  else if ((k === 'z' && e.shiftKey) || k === 'y') { e.preventDefault(); redo(); }
-  else if (k === 'c') { e.preventDefault(); copySel(); }
-  else if (k === 'v') { e.preventDefault(); pasteClip(); }
-  else if (k === 'd') { e.preventDefault(); duplicateSel(); }
-  else if (k === 'g' && !e.shiftKey) { e.preventDefault(); groupSel(); }
-  else if (k === 'g' && e.shiftKey) { e.preventDefault(); ungroupSel(); }
-});
+  if (recordingId) { e.preventDefault(); e.stopPropagation(); recordCombo(e); return; }
+  if (e.isComposing) return;
+  const ae = document.activeElement;
+  const tag = (ae && ae.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ae && ae.isContentEditable)) return;
+  const combo = comboOf(e);
+  const id = shortcutMap.get(combo);
+  if (id) { e.preventDefault(); runShortcut(id); return; }
+  if (e.key === 'Backspace' && selectedIds.length) { e.preventDefault(); del(); }
+}, true);
+
 
 /* ---- 右键菜单（拦截浏览器默认菜单） ---- */
 let ctxMenuEl = null;
