@@ -316,7 +316,7 @@
 
 <script>
 const FACE = { 'Smiley Sans': 'Smiley', 'Noto Serif': 'NotoSerif', 'Noto Sans': 'NotoSans', 'Noto Sans SC': 'NotoSC' };
-let template = null, sample = null, activeId = 'cover', selectedId = null, selectedIds = [], bgSelected = false;
+let template = null, sample = null, activeId = 'cover', selectedId = null, selectedIds = [], bgSelected = false, layerAnchor = -1, layerRows = [];
 let currentTemplateName = null;   // null = 默认 template.json；否则为模板库里的模板名
 let history = [], index = -1, lastSnapKey = '', lastSnapTime = 0;
 let viewZoom = 1, panX = 0, panY = 0;
@@ -528,10 +528,10 @@ function toggleGroupLock(gid) {
   populatePanel(selectedEl());
 }
 
-function layerElRow(el) {
+function layerElRow(el, idx) {
   const child = !!el.group;
   const sel = selectedIds.includes(el.id);
-  return `<div class="layer ${child ? 'child' : ''} ${sel ? 'sel' : ''} ${el.visible === false ? 'hidden' : ''}" data-id="${el.id}" onclick="select('${el.id}')" ondblclick="renameLayer('${el.id}')" draggable="true" ondragstart="layerDragStart(event,'${el.id}')" ondrop="layerDrop(event,'${el.id}')" ondragover="event.preventDefault()" title="双击重命名">
+  return `<div class="layer ${child ? 'child' : ''} ${sel ? 'sel' : ''} ${el.visible === false ? 'hidden' : ''}" data-id="${el.id}" onclick="layerRowClick(event, ${idx})" ondblclick="renameLayer('${el.id}')" draggable="true" ondragstart="layerDragStart(event,'${el.id}')" ondrop="layerDrop(event,'${el.id}')" ondragover="event.preventDefault()" title="双击重命名">
       <span class="ico">${el.type === 'text' ? 'T' : el.type === 'image' ? '▣' : '■'}</span>
       <span class="nm">${escHtml(elName(el))}</span>
       <span class="op" title="显示/隐藏" onclick="event.stopPropagation();toggleVisible('${el.id}')">${el.visible === false ? '🚫' : '👁'}</span>
@@ -542,17 +542,30 @@ function renderLayers() {
   const box = $('layers-list'); if (!box) return;
   const ab = activeBoard();
   const rows = [];
+  layerRows = [];
   const seen = new Set();
   for (let i = ab.elements.length - 1; i >= 0; i--) {
     const el = ab.elements[i];
-    if (!el.group) { rows.push(layerElRow(el)); continue; }
+    if (!el.group) {
+      const idx = layerRows.length;
+      layerRows.push({ type: 'el', id: el.id });
+      rows.push(layerElRow(el, idx));
+      continue;
+    }
     if (seen.has(el.group)) continue;
     seen.add(el.group);
     const g = groupById(ab, el.group);
-    if (!g) { rows.push(layerElRow(el)); continue; }
+    if (!g) {
+      const idx = layerRows.length;
+      layerRows.push({ type: 'el', id: el.id });
+      rows.push(layerElRow(el, idx));
+      continue;
+    }
     const members = ab.elements.filter((e) => e.group === g.id).reverse();
     const hasSel = members.some((m) => selectedIds.includes(m.id));
-    rows.push(`<div class="layer group ${hasSel ? 'sel' : ''}" data-gid="${g.id}" onclick="selectGroup('${g.id}')" ondblclick="renameGroup('${g.id}')" draggable="true" ondragstart="layerDragStart(event,'g:${g.id}')" ondrop="layerDrop(event,'g:${g.id}')" ondragover="event.preventDefault()" title="双击重命名，拖动移动整组">
+    const gidx = layerRows.length;
+    layerRows.push({ type: 'group', gid: g.id });
+    rows.push(`<div class="layer group ${hasSel ? 'sel' : ''}" data-gid="${g.id}" onclick="layerRowClick(event, ${gidx})" ondblclick="renameGroup('${g.id}')" draggable="true" ondragstart="layerDragStart(event,'g:${g.id}')" ondrop="layerDrop(event,'g:${g.id}')" ondragover="event.preventDefault()" title="双击重命名，拖动移动整组">
       <span class="caret" onclick="event.stopPropagation();toggleGroupCollapse('${g.id}')">${g.collapsed ? '▸' : '▾'}</span>
       <span class="ico">▤</span>
       <span class="nm">${escHtml(g.name || '组')}</span>
@@ -560,7 +573,7 @@ function renderLayers() {
       <span class="op" title="显示/隐藏整组" onclick="event.stopPropagation();toggleGroupVisible('${g.id}')">${members.every((m) => m.visible === false) ? '🚫' : '👁'}</span>
       <span class="op" title="锁定/解锁整组" onclick="event.stopPropagation();toggleGroupLock('${g.id}')">${members.every((m) => m.locked) ? '🔒' : '🔓'}</span>
     </div>`);
-    if (!g.collapsed) members.forEach((m) => rows.push(layerElRow(m)));
+    if (!g.collapsed) members.forEach((m) => { const idx = layerRows.length; layerRows.push({ type: 'el', id: m.id }); rows.push(layerElRow(m, idx)); });
   }
   const bgRow = `<div class="layer bg ${bgSelected ? 'sel' : ''}" onclick="selectBg()" title="背景图层：页面宽高 / 底色">
     <span class="ico">▣</span>
@@ -568,6 +581,48 @@ function renderLayers() {
     <span style="display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid var(--line);background:${ab.background || '#fff'}"></span>
   </div>`;
   box.innerHTML = `<div class="ltitle">图层（上为顶层）</div>` + (rows.join('') || '') + bgRow;
+}
+function layerRowIds(idx) {
+  const row = layerRows[idx];
+  if (!row) return [];
+  const ab = activeBoard();
+  if (row.type === 'group') return ab.elements.filter((e) => e.group === row.gid).map((e) => e.id);
+  const el = ab.elements.find((e) => e.id === row.id);
+  return el && el.group ? ab.elements.filter((e) => e.group === el.group).map((e) => e.id) : [row.id];
+}
+function layerSelectCommit() {
+  bgSelected = false;
+  selectedId = selectedIds[selectedIds.length - 1] || null;
+  applySelectionHighlight();
+  populatePanel(selectedEl());
+  renderLayers();
+  renderSelection();
+}
+function layerRowClick(e, idx) {
+  if (!e) return;
+  e.preventDefault();
+  const row = layerRows[idx];
+  if (!row) return;
+  const ids = layerRowIds(idx);
+  if (!ids.length) return;
+  if (e.ctrlKey || e.metaKey) {
+    const all = ids.every((id) => selectedIds.includes(id));
+    if (all) selectedIds = selectedIds.filter((id) => !ids.includes(id));
+    else ids.forEach((id) => { if (!selectedIds.includes(id)) selectedIds.push(id); });
+    layerAnchor = idx;
+    layerSelectCommit();
+    return;
+  }
+  if (e.shiftKey && layerAnchor >= 0) {
+    const a = Math.min(layerAnchor, idx), b = Math.max(layerAnchor, idx);
+    const set = new Set();
+    for (let i = a; i <= b && i < layerRows.length; i++) layerRowIds(i).forEach((id) => set.add(id));
+    selectedIds = [...set];
+    layerSelectCommit();
+    return;
+  }
+  layerAnchor = idx;
+  if (row.type === 'group') selectGroup(row.gid); else select(row.id);
 }
 function renameLayer(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; const v = prompt('图层名称', elName(el)); if (v === null) return; el.name = v.trim() || elName(el); snapshot('layer:rename:' + id, true); render(); }
 function toggleVisible(id) { const ab = activeBoard(); const el = ab.elements.find((e) => e.id === id); if (!el) return; el.visible = el.visible === false ? true : false; snapshot('layer:visible:' + id, true); render(); }
@@ -2131,8 +2186,12 @@ document.addEventListener('contextmenu', (e) => {
     if (id && !selectedIds.includes(id)) select(id);
   } else if (t.closest('#layers-list .layer')) {
     const row = t.closest('#layers-list .layer');
-    if (row.dataset.gid) selectGroup(row.dataset.gid);
-    else if (row.dataset.id) select(row.dataset.id);
+    if (row.dataset.gid) {
+      const ids = activeBoard().elements.filter((e) => e.group === row.dataset.gid).map((e) => e.id);
+      if (!ids.every((id) => selectedIds.includes(id))) selectGroup(row.dataset.gid);
+    } else if (row.dataset.id && !selectedIds.includes(row.dataset.id)) {
+      select(row.dataset.id);
+    }
   }
   showCtxMenu(e.clientX, e.clientY);
 });
